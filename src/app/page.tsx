@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { LayoutGrid, X, Camera, Loader, CircleDot, Volume2 } from "lucide-react";
+import { LayoutGrid, X, Camera, Loader, CircleDot, Volume2, Sparkles } from "lucide-react";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
 const FILTER_OPTIONS = [
@@ -55,6 +55,15 @@ const FILTER_OPTIONS = [
   overlayCopies?: number;
 }[];
 
+type FrameCrop = {
+  width: number;
+  height: number;
+  sourceX: number;
+  sourceY: number;
+  sourceWidth: number;
+  sourceHeight: number;
+};
+
 function CameraPreview({
   stream,
   className,
@@ -92,6 +101,7 @@ function CameraPreview({
       playsInline
       muted
       className={`h-full w-full object-cover ${className ?? ""}`}
+      style={{ transform: "scaleX(-1)" }}
     />
   );
 }
@@ -119,9 +129,31 @@ export default function Home() {
     description: string;
   } | null>(null);
   const [expressionLoading, setExpressionLoading] = useState(false);
+  const [generatedDescription, setGeneratedDescription] = useState<string | null>(null);
+  const [descriptionAudioLoading, setDescriptionAudioLoading] = useState(false);
   const [audioLoading, setAudioLoading] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [showGeminiModal, setShowGeminiModal] = useState(false);
+  const [isMobilePhone, setIsMobilePhone] = useState(false);
+  const [showMobileWarning, setShowMobileWarning] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hasExpressionResult = Boolean(facialExpression || facialExpressionVisual);
+
+  useEffect(() => {
+    const checkMobilePhone = () => {
+      const userAgent = navigator.userAgent.toLowerCase();
+      const isMobile = /iphone|android|windows phone|blackberry|opera mini/.test(userAgent);
+      const isTablet = /ipad|android(?!.*mobile)|tablet/.test(userAgent);
+      const isPhone = isMobile && !isTablet;
+      
+      if (isPhone) {
+        setIsMobilePhone(true);
+        setShowMobileWarning(true);
+      }
+    };
+
+    checkMobilePhone();
+  }, []);
 
   const readInsightsAloud = useCallback(async () => {
     if (!insights) return;
@@ -146,7 +178,7 @@ export default function Home() {
         return;
       }
 
-      const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/fbIG6gEosVIM95R5qOna", {
+      const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/o3VpiaQ9JcGIFpOrkHHf", {
         method: "POST",
         headers: {
           "xi-api-key": apiKey,
@@ -163,7 +195,9 @@ export default function Home() {
       });
 
       if (!response.ok) {
-        throw new Error(`ElevenLabs API error: ${response.statusText}`);
+        const errorText = await response.text();
+        console.error("ElevenLabs error response:", response.status, errorText);
+        throw new Error(`ElevenLabs API error: ${response.status} ${response.statusText}`);
       }
 
       const audioBlob = await response.blob();
@@ -181,6 +215,34 @@ export default function Home() {
   const activeFilter = useMemo(
     () => FILTER_OPTIONS.find((option) => option.id === selectedFilter),
     [selectedFilter]
+  );
+
+  const prepareCanvasWithSquareFrame = useCallback(
+    (ctx: CanvasRenderingContext2D): FrameCrop | null => {
+      const video = videoRef.current;
+      if (!video?.videoWidth || !video?.videoHeight) return null;
+
+      const size = Math.min(video.videoWidth, video.videoHeight);
+      if (size <= 0) return null;
+
+      const sourceX = (video.videoWidth - size) / 2;
+      const sourceY = (video.videoHeight - size) / 2;
+
+      ctx.canvas.width = size;
+      ctx.canvas.height = size;
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(video, sourceX, sourceY, size, size, 0, 0, size, size);
+
+      return {
+        width: size,
+        height: size,
+        sourceX,
+        sourceY,
+        sourceWidth: size,
+        sourceHeight: size,
+      };
+    },
+    []
   );
 
   const drawFilterOverlay = useCallback(
@@ -225,12 +287,12 @@ export default function Home() {
             const helmetWidth = width * 0.65;
             const helmetHeight = (overlayImage.height / overlayImage.width) * helmetWidth;
             const helmetX = width / 2 - helmetWidth / 2;
-            const helmetY = height - helmetHeight;
+            const helmetY = height / 2 - helmetHeight / 2;
             ctx.drawImage(overlayImage, helmetX, helmetY, helmetWidth, helmetHeight);
             break;
           }
           case "combo-style": {
-            const comboWidth = width * 0.85;
+            const comboWidth = width * 1.0;
             const comboHeight = (overlayImage.height / overlayImage.width) * comboWidth;
             const comboX = width / 2 - comboWidth / 2;
             const comboY = height * 0.7 - comboHeight / 2;
@@ -270,21 +332,41 @@ export default function Home() {
   );
 
   const applyVideoFilters = useCallback(
-    (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-      if (!videoRef.current) return;
+    (ctx: CanvasRenderingContext2D, frame: FrameCrop | null) => {
+      if (!videoRef.current || !frame) return;
 
       switch (selectedFilter) {
         case "xray": {
           ctx.save();
           ctx.filter = "invert(0.9) brightness(1.2) hue-rotate(180deg)";
-          ctx.drawImage(videoRef.current, 0, 0, width, height);
+          ctx.drawImage(
+            videoRef.current,
+            frame.sourceX,
+            frame.sourceY,
+            frame.sourceWidth,
+            frame.sourceHeight,
+            0,
+            0,
+            frame.width,
+            frame.height
+          );
           ctx.restore();
           break;
         }
         case "nebula-glow": {
           ctx.save();
           ctx.filter = "saturate(1.8) brightness(1.1) contrast(1.15) hue-rotate(200deg) drop-shadow(0 0 12px rgba(120, 90, 255, 0.35))";
-          ctx.drawImage(videoRef.current, 0, 0, width, height);
+          ctx.drawImage(
+            videoRef.current,
+            frame.sourceX,
+            frame.sourceY,
+            frame.sourceWidth,
+            frame.sourceHeight,
+            0,
+            0,
+            frame.width,
+            frame.height
+          );
           ctx.restore();
           break;
         }
@@ -297,6 +379,10 @@ export default function Home() {
   );
 
   const generateInsights = useCallback(async () => {
+    if (isMobilePhone) {
+      setToastMessage("AI features unavailable on mobile. Use desktop for full experience.");
+      return;
+    }
     if (!videoRef.current || !canvasRef.current) return;
 
     setInsightsLoading(true);
@@ -305,11 +391,11 @@ export default function Home() {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      canvas.width = videoRef.current.videoWidth;
-      canvas.height = videoRef.current.videoHeight;
-      ctx.drawImage(videoRef.current, 0, 0);
-      applyVideoFilters(ctx, canvas.width, canvas.height);
-      await drawFilterOverlay(ctx, canvas.width, canvas.height);
+      const frame = prepareCanvasWithSquareFrame(ctx);
+      if (!frame) return;
+
+      applyVideoFilters(ctx, frame);
+      await drawFilterOverlay(ctx, frame.width, frame.height);
 
       const fullImageData = canvas.toDataURL("image/jpeg");
       setCapturedImageData(fullImageData);
@@ -331,7 +417,7 @@ export default function Home() {
       }
 
       const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ model: "gemini-2.5-pro" });
+      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" });
 
       const prompt = `Analyze this image and provide insights. Return a JSON object with exactly this structure:
 {
@@ -430,12 +516,88 @@ Return ONLY valid JSON, no markdown or extra text.`;
     }
   }, [applyVideoFilters, drawFilterOverlay]);
 
+  const speakExpressionDescription = useCallback(async (expression: string, description: string) => {
+    setDescriptionAudioLoading(true);
+    setToastMessage("Generating audio...");
+    try {
+      const apiKey = process.env.NEXT_PUBLIC_ELEVENLABS_API_KEY;
+      console.log("API Key present:", !!apiKey, "Key length:", apiKey?.length);
+      if (!apiKey) {
+        setToastMessage("ElevenLabs API key not configured");
+        return;
+      }
+
+      const textToSpeak = `${expression}. ${description}`;
+
+      const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/o3VpiaQ9JcGIFpOrkHHf", {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text: textToSpeak,
+          model_id: "eleven_monolingual_v1",
+          voice_settings: {
+            stability: 0.5,
+            similarity_boost: 0.75,
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error("ElevenLabs error response:", response.status, errorText);
+        throw new Error(`ElevenLabs API error: ${response.status} ${response.statusText}`);
+      }
+
+      const audioBlob = await response.blob();
+      const audioUrl = URL.createObjectURL(audioBlob);
+      const audio = new Audio(audioUrl);
+      audio.play();
+      setToastMessage(null);
+    } catch (error) {
+      console.error("Error speaking description:", error);
+      setToastMessage("Failed to generate audio");
+      setTimeout(() => setToastMessage(null), 3000);
+    } finally {
+      setDescriptionAudioLoading(false);
+    }
+  }, []);
+
+  const generateExpressionDescription = useCallback(async (expression: string) => {
+    try {
+      const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+      if (!apiKey) return null;
+
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" });
+
+      const prompt = `Create a single, concise space-cowboy themed description for someone with a "${expression}" facial expression. 
+The description should be 1-2 sentences, whimsical, and incorporate space/cowboy/cosmic themes.
+Return ONLY the description text, no JSON or extra formatting.`;
+
+      const response = await model.generateContent(prompt);
+      const description = response.response.text().trim();
+      setGeneratedDescription(description);
+      return description;
+    } catch (error) {
+      console.error("Error generating description:", error);
+      return null;
+    }
+  }, []);
+
   const detectFacialExpression = useCallback(async () => {
+    if (isMobilePhone) {
+      setToastMessage("AI features unavailable on mobile. Use desktop for full experience.");
+      return;
+    }
     if (!videoRef.current || !canvasRef.current) return;
 
     setExpressionLoading(true);
     setFacialExpression(null);
     setFacialExpressionVisual(null);
+    setGeneratedDescription(null);
 
     const ALLOWED_EXPRESSIONS = [
       "Smiling",
@@ -506,9 +668,14 @@ Return ONLY valid JSON, no markdown or extra text.`;
         return;
       }
 
-      canvas.width = videoRef.current.videoWidth;
-      canvas.height = videoRef.current.videoHeight;
-      ctx.drawImage(videoRef.current, 0, 0);
+      const frame = prepareCanvasWithSquareFrame(ctx);
+      if (!frame) {
+        setFailureState("Expression preview unavailable");
+        return;
+      }
+
+      applyVideoFilters(ctx, frame);
+      await drawFilterOverlay(ctx, frame.width, frame.height);
 
       const fullImageData = canvas.toDataURL("image/jpeg");
       setCapturedImageData(fullImageData);
@@ -526,7 +693,7 @@ Return ONLY valid JSON, no markdown or extra text.`;
       }
 
       const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ model: "gemini-2.5-pro" });
+      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" });
 
       const prompt = `Identify the person's facial expression in this image. Respond with STRICT JSON matching this schema:
 {"expression": "expression name"}
@@ -564,13 +731,19 @@ Pick the single best match. Return only the JSON object.`;
       const expressionKey = detectedExpression as (typeof ALLOWED_EXPRESSIONS)[number];
       setFacialExpression(expressionKey);
       setFacialExpressionVisual(expressionVisuals[expressionKey]);
+
+      // Generate dynamic description
+      const generatedDesc = await generateExpressionDescription(expressionKey);
+      if (generatedDesc) {
+        setGeneratedDescription(generatedDesc);
+      }
     } catch (error) {
       console.error("Error detecting expression:", error);
       setFailureState("Error detecting expression");
     } finally {
       setExpressionLoading(false);
     }
-  }, []);
+  }, [generateExpressionDescription]);
 
   const captureImage = useCallback(async () => {
     if (!videoRef.current || !canvasRef.current) return;
@@ -579,18 +752,17 @@ Pick the single best match. Return only the JSON object.`;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    canvas.width = videoRef.current.videoWidth;
-    canvas.height = videoRef.current.videoHeight;
+    const frame = prepareCanvasWithSquareFrame(ctx);
+    if (!frame) return;
 
-    ctx.drawImage(videoRef.current, 0, 0);
-    applyVideoFilters(ctx, canvas.width, canvas.height);
-    await drawFilterOverlay(ctx, canvas.width, canvas.height);
+    applyVideoFilters(ctx, frame);
+    await drawFilterOverlay(ctx, frame.width, frame.height);
 
     const link = document.createElement("a");
     link.href = canvas.toDataURL("image/png");
     link.download = `cosmic-cam-${Date.now()}.png`;
     link.click();
-  }, [applyVideoFilters, drawFilterOverlay]);
+  }, [applyVideoFilters, drawFilterOverlay, prepareCanvasWithSquareFrame]);
 
   const shutdownStream = useCallback(() => {
     if (streamRef.current) {
@@ -639,10 +811,8 @@ Pick the single best match. Return only the JSON object.`;
     setCapturedImageData(null);
     setFacialExpression(null);
     setFacialExpressionVisual(null);
-    setInsights(null);
-    setPanelView("insights");
-    setExpressionLoading(false);
-    setInsightsLoading(false);
+    setGeneratedDescription(null);
+    // Keep the current panel view (insights or cosmic-pal)
     if (videoRef.current) {
       videoRef.current.play().catch(() => undefined);
     }
@@ -676,10 +846,18 @@ Pick the single best match. Return only the JSON object.`;
 
   return (
     <>
-      <main ref={appRef} className="flex h-screen w-full flex-col bg-black p-3 text-neutral-100">
-      <div className="flex h-16 items-center justify-between">
-        <h1 className="cosmic-title text-4xl font-bold text-neutral-100">Cosmic Cam</h1>
+      <main ref={appRef} className="flex h-screen w-full flex-col bg-black p-2 text-neutral-100 md:p-3">
+      <div className="flex h-12 items-center justify-between md:h-16">
+        <h1 className="cosmic-title text-2xl font-bold text-neutral-100 md:text-4xl">Cosmic Cam</h1>
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setShowGeminiModal(true)}
+            className="flex h-10 w-10 items-center justify-center rounded-2xl border border-neutral-800 bg-neutral-900 text-neutral-400 transition hover:border-neutral-600 hover:text-white"
+            aria-label="Thank you Gemini"
+          >
+            <Sparkles className="h-5 w-5" />
+          </button>
           <button
             type="button"
             onClick={captureImage}
@@ -700,9 +878,9 @@ Pick the single best match. Return only the JSON object.`;
         </div>
       </div>
 
-      <div className="flex flex-1 items-center justify-center gap-3">
-        <section className="h-full flex-1">
-          <div className="relative flex h-full w-full overflow-hidden rounded-3xl border border-neutral-800 bg-neutral-900 shadow-2xl">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 md:flex-row">
+        <section className="h-full w-full flex-1 md:w-auto">
+          <div className="relative flex h-full w-full overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-900 shadow-2xl md:rounded-3xl">
             <video
               ref={videoRef}
               autoPlay
@@ -712,6 +890,7 @@ Pick the single best match. Return only the JSON object.`;
                 cameraActive ? "opacity-100" : "opacity-40"
               }`}
               style={{
+                transform: "scaleX(-1)",
                 filter:
                   selectedFilter === "xray"
                     ? "invert(0.9) brightness(1.2) hue-rotate(180deg)"
@@ -748,7 +927,7 @@ Pick the single best match. Return only the JSON object.`;
                 className="pointer-events-none absolute inset-0 bg-center bg-no-repeat"
                 style={{
                   backgroundImage: "url(/filters/Space_cowboy.png)",
-                  backgroundSize: "85% auto",
+                  backgroundSize: "100% auto",
                   backgroundPosition: "center 70%",
                 }}
               />
@@ -785,6 +964,7 @@ Pick the single best match. Return only the JSON object.`;
                 className="pointer-events-none absolute inset-0 bg-cover bg-center"
                 style={{
                   backgroundImage: `url(${capturedImageData})`,
+                  transform: "scaleX(-1)",
                 }}
               />
             )}
@@ -808,11 +988,11 @@ Pick the single best match. Return only the JSON object.`;
           </div>
         </section>
 
-        <section className="h-full flex-1">
-          <div className="flex h-full w-full flex-col gap-4 rounded-3xl border border-neutral-800 bg-neutral-900 p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-2xl font-bold text-neutral-300">Analysis</h2>
-              <div className="inline-flex rounded-full border border-neutral-800 bg-neutral-950 p-1 text-sm">
+        <section className="h-full w-full flex-1 md:w-auto">
+          <div className="flex h-full w-full flex-col gap-4 rounded-2xl border border-neutral-800 bg-neutral-900 p-4 shadow-2xl md:rounded-3xl md:p-6">
+            <div className="flex flex-col items-start justify-between gap-2 md:flex-row md:items-center">
+              <h2 className="text-xl font-bold text-neutral-300 md:text-2xl">Analysis</h2>
+              <div className="inline-flex rounded-full border border-neutral-800 bg-neutral-950 p-1 text-xs md:text-sm">
                 {[
                   { key: "insights", label: "Insights" },
                   { key: "cosmic-pal", label: "Cosmic Pal" },
@@ -916,7 +1096,7 @@ Pick the single best match. Return only the JSON object.`;
                   {!hasExpressionResult && (
                     <div className="text-center">
                       <p className="mb-4 text-sm leading-6 text-neutral-400">
-                        Cosmic Pal reads your facial expressions to understand your mood and vibe.
+                        Cosmic Pal reads your facial expressions to find a pal that fits your vibe.
                       </p>
                       <button
                         type="button"
@@ -951,14 +1131,32 @@ Pick the single best match. Return only the JSON object.`;
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent" />
                       <div className="absolute inset-0 flex flex-col justify-end gap-3 p-6">
-                        <div>
-                          <p className="text-xs font-semibold uppercase tracking-wide text-neutral-300">Current Expression</p>
-                          <p className="mt-2 text-3xl font-semibold text-white">
-                            {facialExpression}
-                          </p>
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-wide text-neutral-300">Current Expression</p>
+                            <p className="mt-2 text-3xl font-semibold text-white">
+                              {facialExpression}
+                            </p>
+                          </div>
+                          {generatedDescription && (
+                            <button
+                              type="button"
+                              onClick={() => speakExpressionDescription(facialExpression || "", generatedDescription)}
+                              disabled={descriptionAudioLoading}
+                              className="flex items-center gap-1 rounded px-3 py-2 text-xs font-medium text-neutral-300 transition hover:enabled:bg-neutral-800 disabled:opacity-50"
+                              aria-label="Speak expression description"
+                            >
+                              {descriptionAudioLoading ? (
+                                <Loader className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Volume2 className="h-4 w-4" />
+                              )}
+                              {descriptionAudioLoading ? "Speaking..." : "Speak"}
+                            </button>
+                          )}
                         </div>
                         <p className="text-sm leading-relaxed text-neutral-200">
-                          {facialExpressionVisual?.description ?? "Expression detected. Try another pose to explore more reactions."}
+                          {generatedDescription ?? facialExpressionVisual?.description ?? "Expression detected. Try another pose to explore more reactions."}
                         </p>
                       </div>
                     </div>
@@ -1057,6 +1255,66 @@ Pick the single best match. Return only the JSON object.`;
       )}
 
       <canvas ref={canvasRef} className="hidden" />
+
+      {toastMessage && (
+        <div className="fixed bottom-6 left-6 right-6 z-40 flex items-center gap-3 rounded-lg border border-neutral-700 bg-neutral-900 px-4 py-3 text-sm text-neutral-200 shadow-lg">
+          <Loader className="h-4 w-4 animate-spin" />
+          {toastMessage}
+        </div>
+      )}
+
+      {showGeminiModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80">
+          <div className="relative max-h-96 w-96 overflow-y-auto rounded-2xl border border-neutral-700 bg-neutral-900 p-8 shadow-2xl">
+            <div className="space-y-2 text-center">
+              {Array.from({ length: 100 }).map((_, i) => (
+                <p key={i} className="text-lg font-semibold text-neutral-100">
+                  Thank you Gemini
+                </p>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowGeminiModal(false)}
+              className="absolute top-4 right-4 flex h-8 w-8 items-center justify-center rounded-full bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showMobileWarning && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80">
+          <div className="relative w-80 rounded-2xl border border-neutral-700 bg-neutral-900 p-8 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setShowMobileWarning(false)}
+              className="absolute top-4 right-4 flex h-8 w-8 items-center justify-center rounded-full bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <div className="space-y-4 text-center">
+              <h3 className="text-xl font-bold text-white">Limited Mobile Experience</h3>
+              <p className="text-sm text-neutral-300">
+                AI features like insights and facial expression detection are only available on desktop. You can still use all filters on mobile!
+              </p>
+              <p className="text-xs text-neutral-400">
+                For the full experience, visit this app on a desktop or tablet.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowMobileWarning(false)}
+                className="w-full rounded-lg bg-neutral-100 px-4 py-2 text-sm font-semibold text-neutral-900 transition hover:bg-white"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
